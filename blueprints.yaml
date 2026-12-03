@@ -1,0 +1,47 @@
+name: Store Sync
+slug: storesync
+type: plugin
+version: 0.1.0
+description: Keeps product prices, sales counts and release dates from Jinxxy and itch.io for the theme to show and sort by.
+icon: shopping-cart
+author:
+  name: Rionquosue
+  url: https://github.com/Rionquosue
+homepage: https://github.com/Rionquosue/grav-plugin-storesync
+keywords: grav, plugin, jinxxy, itch.io, store, sales
+bugs: https://github.com/Rionquosue/grav-plugin-storesync/issues
+docs: https://github.com/Rionquosue/grav-plugin-storesync/blob/main/README.md
+license: MIT
+
+dependencies:
+  - { name: grav, version: '>=2.2.36' }
+
+form:
+  validation: loose
+  fields:
+    enabled:
+      type: toggle
+      label: PLUGIN_ADMIN.PLUGIN_STATUS
+      highlight: 1
+      default: 1
+      options:
+        1: PLUGIN_ADMIN.ENABLED
+        0: PLUGIN_ADMIN.DISABLED
+      validate:
+        type: bool
+
+    jinxxy_api_key:
+      type: password
+      label: 'Jinxxy API Key'
+      help: 'Create it in your Jinxxy dashboard with the products_read and orders_read scopes. Leave empty to skip Jinxxy.'
+
+    itch_api_key:
+      type: password
+      label: 'itch.io API Key'
+      help: 'Create it on the API keys page of your itch.io account. Leave empty to skip itch.io.'
+
+    schedule:
+      type: text
+      label: 'Sync Schedule'
+      default: '@hourly'
+      help: 'Cron expression for the Grav scheduler job that refreshes prices, sales and release dates. The Grav scheduler must be running.'

@@ -1,0 +1,3 @@
+# AI tool directories: never commit
+.claude/
+.playwright-mcp/

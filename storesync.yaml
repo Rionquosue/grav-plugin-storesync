@@ -1,0 +1,4 @@
+enabled: true
+jinxxy_api_key: '' # Jinxxy Creator API key with the products_read and orders_read scopes
+itch_api_key: '' # itch.io API key
+schedule: '@hourly'
