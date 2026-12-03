@@ -85,7 +85,10 @@ final class StoreSync
 
     /**
      * A product page's store details:
-     * - `price`: the highest price among its stores; the page's own `price` only when it has no store ID.
+     * - `price`: chosen by the price mode, from the page's `price_mode` or else the plugin's:
+     *   `highest` or `lowest` of its store prices, `manual` (the page's own `price`),
+     *   or `source` (the price from the store in `price_source`, `jinxxy` or `itch`).
+     *   A page with no store ID always uses its own `price`.
      * - `sales`: Jinxxy and itch.io sales added together.
      * - `released`: the earliest store release date, as a Unix timestamp.
      * Values the stores have not reported (yet) are null.
@@ -95,24 +98,36 @@ final class StoreSync
     public function product(PageInterface $page): array
     {
         $data = $this->load();
+        $config = $this->grav['config'];
         $header = (array) $page->header();
         $entries = [];
 
         $jinxxyId = trim((string) ($header['jinxxy_id'] ?? ''));
         if ($jinxxyId !== '' && isset($data['jinxxy']['products'][$jinxxyId])) {
-            $entries[] = $data['jinxxy']['products'][$jinxxyId] + ['sales' => $data['jinxxy']['sales'][$jinxxyId] ?? 0];
+            $entries['jinxxy'] = $data['jinxxy']['products'][$jinxxyId] + ['sales' => $data['jinxxy']['sales'][$jinxxyId] ?? 0];
         }
         $itchId = trim((string) ($header['itch_id'] ?? ''));
         if ($itchId !== '' && isset($data['itch']['products'][$itchId])) {
-            $entries[] = $data['itch']['products'][$itchId];
+            $entries['itch'] = $data['itch']['products'][$itchId];
+        }
+
+        $mode = (string) (($header['price_mode'] ?? '') ?: $config->get('plugins.storesync.price_mode', 'highest'));
+        $source = (string) (($header['price_source'] ?? '') ?: $config->get('plugins.storesync.price_source', 'jinxxy'));
+        if ($jinxxyId === '' && $itchId === '') {
+            $mode = 'manual';
         }
 
         $price = null;
         $currency = null;
         $sales = null;
         $released = null;
-        foreach ($entries as $entry) {
-            if (isset($entry['price']) && ($price === null || $entry['price'] > $price)) {
+        foreach ($entries as $name => $entry) {
+            if (isset($entry['price']) && match ($mode) {
+                'highest' => $price === null || $entry['price'] > $price,
+                'lowest' => $price === null || $entry['price'] < $price,
+                'source' => $name === $source,
+                default => false,
+            }) {
                 $price = (float) $entry['price'];
                 $currency = $entry['currency'] ?? null;
             }
@@ -125,7 +140,7 @@ final class StoreSync
             }
         }
 
-        if ($jinxxyId === '' && $itchId === '' && isset($header['price']) && is_numeric($header['price'])) {
+        if ($mode === 'manual' && isset($header['price']) && is_numeric($header['price'])) {
             $price = (float) $header['price'];
             $currency = isset($header['currency']) ? (string) $header['currency'] : 'USD';
         }
@@ -187,8 +202,9 @@ final class StoreSync
                 }
                 $detail = $this->jinxxy($client, $key, '/orders/' . rawurlencode($id));
                 foreach ($detail['order_items'] ?? [] as $item) {
+                    // Only products are sales; fees and discounts are order items too.
                     $target = (string) ($item['target_id'] ?? '');
-                    if ($target !== '') {
+                    if ($target !== '' && ($item['target_type'] ?? '') === 'DIGITAL_PRODUCT') {
                         $sales[$target] = ($sales[$target] ?? 0) + 1;
                     }
                 }

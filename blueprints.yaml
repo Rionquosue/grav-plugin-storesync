@@ -45,3 +45,23 @@ form:
       label: 'Sync Schedule'
       default: '@hourly'
       help: 'Cron expression for the Grav scheduler job that refreshes prices, sales and release dates. The Grav scheduler must be running.'
+
+    price_mode:
+      type: select
+      label: 'Price'
+      default: highest
+      help: 'Which price a product shows when it has a Jinxxy or itch.io ID. A product page can choose its own. A product with neither ID always shows its own price.'
+      options:
+        highest: 'Highest store price'
+        lowest: 'Lowest store price'
+        manual: 'Manual (the price set on the product page)'
+        source: 'From one store'
+
+    price_source:
+      type: select
+      label: 'Price Store'
+      default: jinxxy
+      help: 'The store whose price is shown when Price is "From one store".'
+      options:
+        jinxxy: Jinxxy
+        itch: itch.io
