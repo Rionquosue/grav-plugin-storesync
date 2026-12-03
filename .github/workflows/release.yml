@@ -1,0 +1,45 @@
+# Manually run: zips the repository into a release asset.
+# The version comes from blueprints.yaml (Grav reads it from there).
+name: Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Read version from blueprints.yaml
+        id: version
+        run: |
+          version="$(sed -n 's/^version:[[:space:]]*//p' blueprints.yaml | tr -d "\"' \r")"
+          [ -n "$version" ] || { echo "No version in blueprints.yaml" >&2; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build zip
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          # Leave out git data and directories added by AI tools.
+          mkdir -p dist/storesync
+          rsync -a \
+            --exclude='.git/' --exclude='.github/' --exclude='dist/' \
+            --exclude='.claude/' --exclude='.playwright-mcp/' --exclude='.cursor/' \
+            --exclude='.aider*/' --exclude='.codex/' --exclude='.gemini/' \
+            --exclude='.windsurf/' --exclude='.continue/' --exclude='.copilot/' \
+            --exclude='.junie/' --exclude='.roo/' --exclude='.cline/' --exclude='.kiro/' \
+            ./ dist/storesync/
+          cd dist && zip -qr "grav-plugin-storesync-v${VERSION}.zip" storesync
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "v${VERSION}" "dist/grav-plugin-storesync-v${VERSION}.zip" \
+            --target "${{ github.sha }}" --title "v${VERSION}" --generate-notes
