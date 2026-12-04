@@ -1,7 +1,7 @@
 name: Store Sync
 slug: storesync
 type: plugin
-version: 0.1.0
+version: 0.1.1
 description: Keeps product prices, sales counts and release dates from Jinxxy and itch.io for the theme to show and sort by.
 icon: shopping-cart
 author:
