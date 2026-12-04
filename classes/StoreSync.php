@@ -84,6 +84,34 @@ final class StoreSync
     }
 
     /**
+     * The Jinxxy and itch.io product IDs from a product page's storefront links (`stores`).
+     * A link counts as Jinxxy when its URL is on jinxxy.com, and as itch.io when it is on itch.io;
+     * the first such link with a `product_id` gives the ID.
+     *
+     * @param array<string, mixed> $header
+     * @return array{jinxxy: string, itch: string}
+     */
+    private function storeIds(array $header): array
+    {
+        $ids = ['jinxxy' => '', 'itch' => ''];
+        foreach ((array) ($header['stores'] ?? []) as $link) {
+            $link = (array) $link;
+            $id = trim((string) ($link['product_id'] ?? ''));
+            $host = strtolower((string) parse_url(trim((string) ($link['url'] ?? '')), PHP_URL_HOST));
+            if ($id === '' || $host === '') {
+                continue;
+            }
+            foreach (['jinxxy' => 'jinxxy.com', 'itch' => 'itch.io'] as $store => $domain) {
+                if ($ids[$store] === '' && ($host === $domain || str_ends_with($host, '.' . $domain))) {
+                    $ids[$store] = $id;
+                }
+            }
+        }
+
+        return $ids;
+    }
+
+    /**
      * A product page's store details:
      * - `price`: chosen by the price mode, from the page's `price_mode` or else the plugin's:
      *   `highest` or `lowest` of its store prices, `manual` (the page's own `price`),
@@ -102,11 +130,12 @@ final class StoreSync
         $header = (array) $page->header();
         $entries = [];
 
-        $jinxxyId = trim((string) ($header['jinxxy_id'] ?? ''));
+        $ids = $this->storeIds($header);
+        $jinxxyId = $ids['jinxxy'];
         if ($jinxxyId !== '' && isset($data['jinxxy']['products'][$jinxxyId])) {
             $entries['jinxxy'] = $data['jinxxy']['products'][$jinxxyId] + ['sales' => $data['jinxxy']['sales'][$jinxxyId] ?? 0];
         }
-        $itchId = trim((string) ($header['itch_id'] ?? ''));
+        $itchId = $ids['itch'];
         if ($itchId !== '' && isset($data['itch']['products'][$itchId])) {
             $entries['itch'] = $data['itch']['products'][$itchId];
         }

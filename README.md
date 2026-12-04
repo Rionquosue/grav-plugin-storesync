@@ -37,11 +37,12 @@ bin/grav scheduler -r storesync
 
 ## Product pages
 
-Give each product page the IDs of its store listings, and optionally its own price mode:
+Give each product page's storefront links (`stores`) the IDs of its store listings, and optionally its own price mode. A link whose URL is on jinxxy.com gives the Jinxxy product ID, and a link on itch.io gives the itch.io game ID:
 
 ```yaml
-jinxxy_id: 'abc123'
-itch_id: '1234567'
+stores:
+  - { store: Jinxxy, url: 'https://jinxxy.com/creator/red-shoes', product_id: 'abc123' }
+  - { store: itch.io, url: 'https://creator.itch.io/red-shoes', product_id: '1234567' }
 price_mode: source   # optional; overrides the plugin setting
 price_source: itch   # optional; overrides the plugin setting
 price: 12            # used by price_mode manual
