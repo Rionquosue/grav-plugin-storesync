@@ -13,44 +13,150 @@ use Symfony\Contracts\HttpClient\HttpClientInterface;
 
 /**
  * Caches each product's price, sales count and release date from Jinxxy and itch.io,
- * and merges them for a product page.
+ * and merges them for a product page, with the price in the visitor's currency.
+ *
+ * The stores are called at most once a clock hour by the scheduler; the dashboard widget's
+ * Sync now button calls them straight away. Exchange rates are fetched with each sync.
  *
  * Jinxxy Creator API: https://api.creators.jinxxy.com/v1/docs (`x-api-key` header, 120 requests a minute).
  * itch.io server-side API: https://itch.io/docs/api/serverside (`Authorization: Bearer` header).
+ * Exchange rates: the European Central Bank's daily reference rates, from https://frankfurter.dev (no key).
  */
 final class StoreSync
 {
     private const string JINXXY_API = 'https://api.creators.jinxxy.com/v1';
     private const string ITCH_GAMES = 'https://api.itch.io/profile/games';
+    private const string RATES_URL = 'https://api.frankfurter.dev/v1/latest?base=EUR';
     private const string FILE = 'storesync/stores.json';
 
     /** Seconds between Jinxxy requests, to stay under 120 requests a minute. */
     private const float JINXXY_DELAY = 0.55;
 
-    private const array SYMBOLS = ['USD' => '$', 'EUR' => '€', 'GBP' => '£', 'JPY' => '¥', 'CAD' => 'CA$', 'AUD' => 'A$'];
+    /**
+     * Symbols of the currencies prices can be converted to (those the ECB publishes rates for).
+     * A leading space puts the symbol after the amount (12.50 kr).
+     */
+    private const array SYMBOLS = [
+        'USD' => '$', 'EUR' => '€', 'GBP' => '£', 'JPY' => '¥', 'CAD' => 'CA$', 'AUD' => 'A$',
+        'NZD' => 'NZ$', 'BRL' => 'R$', 'CHF' => 'Fr. ', 'CNY' => 'CN¥', 'CZK' => ' Kč', 'DKK' => ' kr.',
+        'HKD' => 'HK$', 'HUF' => ' Ft', 'IDR' => 'Rp', 'ILS' => '₪', 'INR' => '₹', 'ISK' => ' kr',
+        'KRW' => '₩', 'MXN' => 'MX$', 'MYR' => 'RM', 'NOK' => ' kr', 'PHP' => '₱', 'PLN' => ' zł',
+        'RON' => ' lei', 'SEK' => ' kr', 'SGD' => 'S$', 'THB' => '฿', 'TRY' => '₺', 'ZAR' => 'R',
+    ];
+
+    /** Currencies shown without decimals. */
+    private const array WHOLE = ['JPY', 'KRW', 'HUF', 'ISK', 'IDR'];
+
+    /** The countries using each currency the ECB publishes rates for, by ISO code. */
+    private const array COUNTRIES = [
+        'AUD' => 'AU CC CX KI NF NR TV',
+        'BRL' => 'BR',
+        'CAD' => 'CA',
+        'CHF' => 'CH LI',
+        'CNY' => 'CN',
+        'CZK' => 'CZ',
+        'DKK' => 'DK FO GL',
+        'EUR' => 'AD AT AX BE BG BL CY DE EA EE ES FI FR GF GP GR HR IC IE IT LT LU LV MC ME MF MQ MT NL PM PT RE SI SK SM VA XK YT',
+        'GBP' => 'GB GG IM JE',
+        'HKD' => 'HK',
+        'HUF' => 'HU',
+        'IDR' => 'ID',
+        'ILS' => 'IL PS',
+        'INR' => 'IN',
+        'ISK' => 'IS',
+        'JPY' => 'JP',
+        'KRW' => 'KR',
+        'MXN' => 'MX',
+        'MYR' => 'MY',
+        'NOK' => 'NO SJ',
+        'NZD' => 'CK NU NZ PN TK',
+        'PHP' => 'PH',
+        'PLN' => 'PL',
+        'RON' => 'RO',
+        'SEK' => 'SE',
+        'SGD' => 'SG',
+        'THB' => 'TH',
+        'TRY' => 'TR',
+        'USD' => 'AS BQ DG EC FM GU IO MH MP PR PW SV TC TL UM US VG VI ZW',
+        'ZAR' => 'LS ZA',
+    ];
 
     /** @var array<string, mixed>|null */
     private ?array $data = null;
+
+    /** The visitor's currency, looked up once per request; false until then. */
+    private string|null|false $visitorCurrency = false;
 
     public function __construct(private readonly Grav $grav)
     {
     }
 
     /**
-     * Scheduler job: refreshes both stores and saves the cache.
+     * Scheduler job: refreshes both stores and the exchange rates, at most once a clock hour
+     * however often the schedule runs it.
      */
     public static function scheduledSync(): string
     {
-        return implode("\n", (new self(Grav::instance()))->sync());
+        return implode("\n", (new self(Grav::instance()))->sync(false));
     }
 
     /**
+     * Calls the stores and the exchange rates and saves the cache.
+     * Unless forced, it does nothing when they were already called this clock hour.
+     *
      * @return list<string> One line per store saying what happened.
      */
-    public function sync(): array
+    public function sync(bool $force = true): array
+    {
+        $file = $this->path();
+        Folder::create(dirname($file));
+        $lock = fopen($file . '.lock', 'c');
+        if ($lock === false || !flock($lock, LOCK_EX | LOCK_NB)) {
+            return ['A sync is already running'];
+        }
+
+        try {
+            $this->data = null;
+            $data = $this->load();
+            $last = isset($data['started_at']) ? (int) $data['started_at'] : null;
+            if (!$force && $last !== null && gmdate('Y-m-d H', $last) === gmdate('Y-m-d H')) {
+                return ['Skipped: the stores were already called this hour, at ' . gmdate('H:i', $last) . ' UTC'];
+            }
+
+            return $this->callStores($data);
+        } finally {
+            flock($lock, LOCK_UN);
+            fclose($lock);
+        }
+    }
+
+    /**
+     * When the stores were last called and what each said, for the dashboard widget.
+     *
+     * @return array{started_at: ?int, synced_at: ?int, results: list<string>, rates_date: ?string, geoip: ?string, convert: bool}
+     */
+    public function status(): array
+    {
+        $data = $this->load();
+
+        return [
+            'started_at' => isset($data['started_at']) ? (int) $data['started_at'] : null,
+            'synced_at' => isset($data['synced_at']) ? (int) strtotime((string) $data['synced_at']) : null,
+            'results' => array_values((array) ($data['results'] ?? [])),
+            'rates_date' => $data['rates']['date'] ?? null,
+            'geoip' => GeoIp::installedRelease(),
+            'convert' => (bool) $this->grav['config']->get('plugins.storesync.convert_prices', true),
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     * @return list<string>
+     */
+    private function callStores(array $data): array
     {
         $config = $this->grav['config'];
-        $data = $this->load();
+        $data['started_at'] = time();
         $lines = [];
 
         $jinxxyKey = trim((string) $config->get('plugins.storesync.jinxxy_api_key', ''));
@@ -77,10 +183,96 @@ final class StoreSync
             }
         }
 
+        try {
+            $lines[] = $this->syncRates($data);
+        } catch (\Throwable $e) {
+            $lines[] = 'rates: update failed, keeping the last rates, ' . $e->getMessage();
+            $this->grav['log']->error('storesync: exchange rate update failed: ' . $e->getMessage());
+        }
+
         $data['synced_at'] = gmdate('c');
+        $data['results'] = $lines;
         $this->save($data);
 
         return $lines;
+    }
+
+    /**
+     * The ECB's reference rates, as units of each currency per euro.
+     *
+     * @param array<string, mixed> $data
+     */
+    private function syncRates(array &$data): string
+    {
+        $response = Client::getClient()->request('GET', self::RATES_URL, ['headers' => ['Accept' => 'application/json']]);
+        $body = json_decode($response->getContent(), true, flags: JSON_THROW_ON_ERROR);
+        $rates = ['EUR' => 1.0];
+        foreach ((array) ($body['rates'] ?? []) as $code => $rate) {
+            if (is_numeric($rate) && $rate > 0) {
+                $rates[strtoupper((string) $code)] = (float) $rate;
+            }
+        }
+        if (count($rates) < 2) {
+            throw new RuntimeException('no rates in the response');
+        }
+        $data['rates'] = ['date' => (string) ($body['date'] ?? ''), 'per_eur' => $rates];
+
+        return sprintf('rates: %d currencies, ECB rates of %s', count($rates), $data['rates']['date']);
+    }
+
+    /**
+     * The currency of the visitor's country, from the DB-IP Lite database, when prices can be converted to it.
+     * Null when conversion is off, the database or rates aren't there yet, or the country's currency has no ECB rate.
+     */
+    public function visitorCurrency(): ?string
+    {
+        if ($this->visitorCurrency !== false) {
+            return $this->visitorCurrency;
+        }
+        $this->visitorCurrency = null;
+        if (!$this->grav['config']->get('plugins.storesync.convert_prices', true)) {
+            return null;
+        }
+
+        try {
+            $country = GeoIp::country(\Grav\Common\Uri::ip());
+        } catch (\Throwable $e) {
+            $this->grav['log']->error('storesync: location lookup failed, prices are not converted: ' . $e->getMessage());
+            $country = null;
+        }
+        if ($country === null) {
+            return null;
+        }
+
+        $rates = $this->load()['rates']['per_eur'] ?? [];
+        foreach (self::COUNTRIES as $currency => $countries) {
+            if (in_array($country, explode(' ', $countries), true)) {
+                $this->visitorCurrency = isset($rates[$currency]) ? $currency : null;
+                break;
+            }
+        }
+
+        return $this->visitorCurrency;
+    }
+
+    /** The date of the exchange rates in use (`2026-12-04`), or null when there are none yet. */
+    public function ratesDate(): ?string
+    {
+        $date = $this->load()['rates']['date'] ?? null;
+
+        return $date ? (string) $date : null;
+    }
+
+    /** A price in another currency at the cached rates, or null when either currency has no rate. */
+    private function convert(float $price, string $from, string $to): ?float
+    {
+        $rates = $this->load()['rates']['per_eur'] ?? [];
+        $from = strtoupper($from);
+        if (!isset($rates[$from], $rates[$to])) {
+            return null;
+        }
+
+        return round($price / $rates[$from] * $rates[$to], in_array($to, self::WHOLE, true) ? 0 : 2);
     }
 
     /**
@@ -121,7 +313,10 @@ final class StoreSync
      * - `released`: the earliest store release date, as a Unix timestamp.
      * Values the stores have not reported (yet) are null.
      *
-     * @return array{price: ?float, currency: ?string, price_formatted: ?string, sales: ?int, released: ?int}
+     * `price`, `currency` and `price_formatted` are in the visitor's currency when it could be worked out
+     * (see visitorCurrency()); `store_price` and `store_currency` are the price before conversion.
+     *
+     * @return array{price: ?float, currency: ?string, price_formatted: ?string, store_price: ?float, store_currency: ?string, sales: ?int, released: ?int}
      */
     public function product(PageInterface $page): array
     {
@@ -174,10 +369,23 @@ final class StoreSync
             $currency = isset($header['currency']) ? (string) $header['currency'] : 'USD';
         }
 
+        $storePrice = $price;
+        $storeCurrency = $currency = strtoupper($currency ?? 'USD');
+        $visitor = $this->visitorCurrency();
+        if ($price !== null && $visitor !== null && $visitor !== $currency) {
+            $converted = $this->convert($price, $currency, $visitor);
+            if ($converted !== null) {
+                $price = $converted;
+                $currency = $visitor;
+            }
+        }
+
         return [
             'price' => $price,
-            'currency' => $currency,
-            'price_formatted' => $price === null ? null : self::format($price, $currency ?? 'USD'),
+            'currency' => $price === null ? null : $currency,
+            'price_formatted' => $price === null ? null : self::format($price, $currency),
+            'store_price' => $storePrice,
+            'store_currency' => $storePrice === null ? null : $storeCurrency,
             'sales' => $sales,
             'released' => $released,
         ];
@@ -186,9 +394,22 @@ final class StoreSync
     public static function format(float $price, string $currency): string
     {
         $currency = strtoupper($currency);
-        $amount = number_format($price, $currency === 'JPY' ? 0 : 2);
+        $amount = number_format($price, in_array($currency, self::WHOLE, true) ? 0 : 2);
+        if (isset(self::SYMBOLS[$currency])) {
+            $symbol = self::SYMBOLS[$currency];
 
-        return isset(self::SYMBOLS[$currency]) ? self::SYMBOLS[$currency] . $amount : "{$amount} {$currency}";
+            return str_starts_with($symbol, ' ') ? $amount . $symbol : $symbol . $amount;
+        }
+
+        // Other currencies take their symbol from PHP's intl extension (NZ$, R$, ₩…) so a price always carries one.
+        if (class_exists(\NumberFormatter::class)) {
+            $formatted = (new \NumberFormatter('en_US', \NumberFormatter::CURRENCY))->formatCurrency($price, $currency);
+            if ($formatted !== false) {
+                return $formatted;
+            }
+        }
+
+        return "{$currency} {$amount}";
     }
 
     /**

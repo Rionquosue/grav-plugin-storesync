@@ -1,7 +1,7 @@
 name: Store Sync
 slug: storesync
 type: plugin
-version: 0.1.1
+version: 0.2.0
 description: Keeps product prices, sales counts and release dates from Jinxxy and itch.io for the theme to show and sort by.
 icon: shopping-cart
 author:
@@ -44,7 +44,25 @@ form:
       type: text
       label: 'Sync Schedule'
       default: '@hourly'
-      help: 'Cron expression for the Grav scheduler job that refreshes prices, sales and release dates. The Grav scheduler must be running.'
+      help: 'Cron expression for the Grav scheduler job that refreshes prices, sales, release dates and exchange rates. However often it runs, the stores are called at most once a clock hour; the dashboard widget''s Sync now button calls them straight away. The Grav scheduler must be running.'
+
+    convert_prices:
+      type: toggle
+      label: 'Convert Prices'
+      highlight: 1
+      default: 1
+      help: 'Show prices in each visitor''s currency, worked out from their IP address with the free DB-IP IP to Country Lite database (CC BY 4.0) and converted at the European Central Bank''s daily rates. Pages showing converted prices must link to DB-IP; the Wingspread theme does. Until the database has been downloaded, prices show in the store''s currency.'
+      options:
+        1: PLUGIN_ADMIN.ENABLED
+        0: PLUGIN_ADMIN.DISABLED
+      validate:
+        type: bool
+
+    geo_update_schedule:
+      type: text
+      label: 'GeoIP Database Schedule'
+      default: '@daily'
+      help: 'Cron expression for the Grav scheduler job that downloads each month''s DB-IP Lite database once it is out.'
 
     price_mode:
       type: select

@@ -1,6 +1,8 @@
 enabled: true
 jinxxy_api_key: '' # Jinxxy Creator API key with the products_read and orders_read scopes
 itch_api_key: '' # itch.io API key
-schedule: '@hourly'
+schedule: '@hourly' # the stores are called at most once a clock hour however often this runs
+convert_prices: true # show prices in the visitor's currency (DB-IP Lite + ECB rates)
+geo_update_schedule: '@daily' # downloads each month's DB-IP Lite database once it is out
 price_mode: highest # highest, lowest, manual or source
 price_source: jinxxy # jinxxy or itch, for price_mode source

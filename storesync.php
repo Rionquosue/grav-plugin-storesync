@@ -7,7 +7,9 @@ namespace Grav\Plugin;
 use Composer\Autoload\ClassLoader;
 use Grav\Common\Grav;
 use Grav\Common\Plugin;
+use Grav\Plugin\Storesync\GeoIp;
 use Grav\Plugin\Storesync\StoreSync;
+use Grav\Plugin\Storesync\StoreSyncController;
 use RocketTheme\Toolbox\Event\Event;
 
 class StoresyncPlugin extends Plugin
@@ -17,6 +19,8 @@ class StoresyncPlugin extends Plugin
         return [
             'onSchedulerInitialized' => ['onSchedulerInitialized', 0],
             'onTwigSiteVariables' => ['onTwigSiteVariables', 0],
+            'onApiRegisterRoutes' => ['onApiRegisterRoutes', 0],
+            'onApiDashboardWidgets' => ['onApiDashboardWidgets', 0],
         ];
     }
 
@@ -24,25 +28,34 @@ class StoresyncPlugin extends Plugin
     {
         $loader = new ClassLoader();
         $loader->addPsr4('Grav\\Plugin\\Storesync\\', __DIR__ . '/classes/');
+        // The MaxMind DB reader (Apache 2.0) reads the DB-IP Lite database.
+        $loader->addPsr4('MaxMind\\Db\\', __DIR__ . '/vendor/maxmind-db/reader/src/MaxMind/Db/');
         $loader->register();
 
         return $loader;
     }
 
     /**
-     * Refreshes the Jinxxy and itch.io data on the schedule set in the plugin settings.
+     * Refreshes the Jinxxy and itch.io data on the schedule set in the plugin settings
+     * (at most once a clock hour), and keeps the DB-IP Lite database up to date while prices are converted.
      */
     public function onSchedulerInitialized(Event $event): void
     {
         $at = trim((string) $this->config->get('plugins.storesync.schedule', ''));
-        if ($at === '') {
-            return;
+        if ($at !== '') {
+            $job = $event['scheduler']->addFunction(StoreSync::class . '::scheduledSync', [], 'storesync');
+            $job->at($at);
+            $job->output('log://storesync.out');
+            $job->backlink('/plugins/storesync');
         }
 
-        $job = $event['scheduler']->addFunction(StoreSync::class . '::scheduledSync', [], 'storesync');
-        $job->at($at);
-        $job->output('log://storesync.out');
-        $job->backlink('/plugins/storesync');
+        $geoAt = trim((string) $this->config->get('plugins.storesync.geo_update_schedule', ''));
+        if ($geoAt !== '' && $this->config->get('plugins.storesync.convert_prices', true)) {
+            $job = $event['scheduler']->addFunction(GeoIp::class . '::update', [], 'storesync-geoip');
+            $job->at($geoAt);
+            $job->output('log://storesync-geoip.out');
+            $job->backlink('/plugins/storesync');
+        }
     }
 
     /**
@@ -54,5 +67,33 @@ class StoresyncPlugin extends Plugin
             return;
         }
         $this->grav['twig']->twig_vars['storesync'] = new StoreSync(Grav::instance());
+    }
+
+    public function onApiRegisterRoutes(Event $event): void
+    {
+        $routes = $event['routes'];
+        $routes->get('/storesync/status', [StoreSyncController::class, 'status']);
+        $routes->post('/storesync/sync', [StoreSyncController::class, 'sync']);
+    }
+
+    /**
+     * Admin2 dashboard widget: when the stores were last called, what each said, and a Sync now button.
+     * It is drawn by admin-next/widgets/storesync.js.
+     */
+    public function onApiDashboardWidgets(Event $event): void
+    {
+        $widgets = $event['widgets'];
+        $widgets[] = [
+            'id' => 'storesync.status',
+            'plugin' => 'storesync',
+            'label' => 'Store Sync',
+            'icon' => 'ShoppingCart',
+            'sizes' => ['sm', 'md', 'lg'],
+            'defaultSize' => 'sm',
+            'authorize' => 'api.config.read',
+            'scriptUrl' => '/gpm/plugins/storesync/widget-script',
+            'priority' => 10,
+        ];
+        $event['widgets'] = $widgets;
     }
 }
