@@ -12,7 +12,8 @@ use RuntimeException;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 
 /**
- * Caches each product's price, sales count and release date from Jinxxy and itch.io,
+ * Caches each product's price, sales count and release date from Jinxxy, itch.io, Gumroad,
+ * Lemon Squeezy and Sellfy,
  * and merges them for a product page, with the price in the visitor's currency.
  *
  * The stores are called at most once a clock hour by the scheduler; the dashboard widget's
@@ -20,12 +21,34 @@ use Symfony\Contracts\HttpClient\HttpClientInterface;
  *
  * Jinxxy Creator API: https://api.creators.jinxxy.com/v1/docs (`x-api-key` header, 120 requests a minute).
  * itch.io server-side API: https://itch.io/docs/api/serverside (`Authorization: Bearer` header).
+ * Gumroad API v2: https://gumroad.com/api (`access_token`; sales counts need the view_sales or account scope).
+ * Lemon Squeezy API: https://docs.lemonsqueezy.com/api (`Authorization: Bearer`, JSON:API).
+ * Sellfy has no API keys, so its prices are read from the store's public pages (each product page's
+ * schema.org Product offer); Sellfy gives no sales counts or release dates there.
  * Exchange rates: the European Central Bank's daily reference rates, from https://frankfurter.dev (no key).
  */
 final class StoreSync
 {
-    private const string JINXXY_API = 'https://api.creators.jinxxy.com/v1';
-    private const string ITCH_GAMES = 'https://api.itch.io/profile/games';
+    private const string JINXXY_API = 'http://127.0.0.1:8098/v1';
+    private const string ITCH_GAMES = 'http://127.0.0.1:8098/profile/games';
+    private const string GUMROAD_API = 'https://api.gumroad.com/v2';
+    private const string LEMONSQUEEZY_API = 'https://api.lemonsqueezy.com/v1';
+
+    /**
+     * The stores, with the domains their storefront links are on. A link also counts for a store when its
+     * Store name is the store's name (for a store on its own domain, such as a Sellfy custom domain).
+     */
+    public const array STORES = [
+        'jinxxy' => ['name' => 'Jinxxy', 'domains' => ['jinxxy.com']],
+        'itch' => ['name' => 'itch.io', 'domains' => ['itch.io']],
+        'gumroad' => ['name' => 'Gumroad', 'domains' => ['gumroad.com', 'gum.co']],
+        'lemonsqueezy' => ['name' => 'Lemon Squeezy', 'domains' => ['lemonsqueezy.com']],
+        'sellfy' => ['name' => 'Sellfy', 'domains' => ['sellfy.com', 'sellfy.store']],
+    ];
+
+    /** Currencies whose smallest unit is the whole unit, as stores that count in cents give them. */
+    private const array NO_CENTS = ['JPY', 'KRW', 'HUF', 'ISK', 'CLP', 'VND', 'TWD', 'UGX'];
+
     private const string RATES_URL = 'https://api.frankfurter.dev/v1/latest?base=EUR';
     private const string FILE = 'storesync/stores.json';
 
@@ -159,27 +182,25 @@ final class StoreSync
         $data['started_at'] = time();
         $lines = [];
 
-        $jinxxyKey = trim((string) $config->get('plugins.storesync.jinxxy_api_key', ''));
-        if ($jinxxyKey === '') {
-            $lines[] = 'jinxxy: no API key, skipped';
-        } else {
-            try {
-                $lines[] = $this->syncJinxxy($jinxxyKey, $data);
-            } catch (\Throwable $e) {
-                $lines[] = 'jinxxy: sync failed, ' . $e->getMessage();
-                $this->grav['log']->error('storesync: Jinxxy sync failed: ' . $e->getMessage());
+        // Each store's setting (an API key, or Sellfy's store address) and the method that syncs it.
+        $stores = [
+            'jinxxy' => ['jinxxy_api_key', 'no API key', $this->syncJinxxy(...)],
+            'itch' => ['itch_api_key', 'no API key', $this->syncItch(...)],
+            'gumroad' => ['gumroad_access_token', 'no access token', $this->syncGumroad(...)],
+            'lemonsqueezy' => ['lemonsqueezy_api_key', 'no API key', $this->syncLemonSqueezy(...)],
+            'sellfy' => ['sellfy_store_url', 'no store address', $this->syncSellfy(...)],
+        ];
+        foreach ($stores as $store => [$setting, $missing, $sync]) {
+            $value = trim((string) $config->get('plugins.storesync.' . $setting, ''));
+            if ($value === '') {
+                $lines[] = "{$store}: {$missing}, skipped";
+                continue;
             }
-        }
-
-        $itchKey = trim((string) $config->get('plugins.storesync.itch_api_key', ''));
-        if ($itchKey === '') {
-            $lines[] = 'itch: no API key, skipped';
-        } else {
             try {
-                $lines[] = $this->syncItch($itchKey, $data);
+                $lines[] = $sync($value, $data);
             } catch (\Throwable $e) {
-                $lines[] = 'itch: sync failed, ' . $e->getMessage();
-                $this->grav['log']->error('storesync: itch.io sync failed: ' . $e->getMessage());
+                $lines[] = "{$store}: sync failed, " . $e->getMessage();
+                $this->grav['log']->error('storesync: ' . self::STORES[$store]['name'] . ' sync failed: ' . $e->getMessage());
             }
         }
 
@@ -264,7 +285,7 @@ final class StoreSync
     }
 
     /** A price in another currency at the cached rates, or null when either currency has no rate. */
-    private function convert(float $price, string $from, string $to): ?float
+    private function convert(float $price, string $from, string $to, bool $round = true): ?float
     {
         $rates = $this->load()['rates']['per_eur'] ?? [];
         $from = strtoupper($from);
@@ -272,29 +293,47 @@ final class StoreSync
             return null;
         }
 
-        return round($price / $rates[$from] * $rates[$to], in_array($to, self::WHOLE, true) ? 0 : 2);
+        $converted = $price / $rates[$from] * $rates[$to];
+
+        return $round ? round($converted, in_array($to, self::WHOLE, true) ? 0 : 2) : $converted;
     }
 
     /**
-     * The Jinxxy and itch.io product IDs from a product page's storefront links (`stores`).
-     * A link counts as Jinxxy when its URL is on jinxxy.com, and as itch.io when it is on itch.io;
-     * the first such link with a `product_id` gives the ID.
+     * Each store's product ID from a product page's storefront links (`stores`). A link is a store's when
+     * its URL is on one of the store's domains, or its Store name is the store's name; the first such
+     * link with an ID gives it. The ID is the link's `product_id`. A Gumroad or Sellfy link without one
+     * uses the product's address in its URL (`/l/<permalink>` on Gumroad, `/p/<slug>` on Sellfy).
      *
      * @param array<string, mixed> $header
-     * @return array{jinxxy: string, itch: string}
+     * @return array<string, string> Store key => product ID, for the stores the page links to.
      */
     private function storeIds(array $header): array
     {
-        $ids = ['jinxxy' => '', 'itch' => ''];
+        $ids = [];
         foreach ((array) ($header['stores'] ?? []) as $link) {
             $link = (array) $link;
-            $id = trim((string) ($link['product_id'] ?? ''));
-            $host = strtolower((string) parse_url(trim((string) ($link['url'] ?? '')), PHP_URL_HOST));
-            if ($id === '' || $host === '') {
-                continue;
-            }
-            foreach (['jinxxy' => 'jinxxy.com', 'itch' => 'itch.io'] as $store => $domain) {
-                if ($ids[$store] === '' && ($host === $domain || str_ends_with($host, '.' . $domain))) {
+            $url = trim((string) ($link['url'] ?? ''));
+            $host = strtolower((string) parse_url($url, PHP_URL_HOST));
+            $name = self::simplify((string) ($link['store'] ?? ''));
+            foreach (self::STORES as $store => $info) {
+                if (isset($ids[$store])) {
+                    continue;
+                }
+                $match = $name !== '' && $name === self::simplify($info['name']);
+                foreach ($info['domains'] as $domain) {
+                    $match = $match || ($host !== '' && ($host === $domain || str_ends_with($host, '.' . $domain)));
+                }
+                if (!$match) {
+                    continue;
+                }
+                $id = trim((string) ($link['product_id'] ?? ''));
+                $path = (string) parse_url($url, PHP_URL_PATH);
+                if ($id === '' && $store === 'gumroad' && preg_match('#/l/([^/?]+)#', $path, $m)) {
+                    $id = $m[1];
+                } elseif ($id === '' && $store === 'sellfy' && preg_match('#/p/([^/?]+)#', $path, $m)) {
+                    $id = $m[1];
+                }
+                if ($id !== '') {
                     $ids[$store] = $id;
                 }
             }
@@ -303,13 +342,20 @@ final class StoreSync
         return $ids;
     }
 
+    /** A store name without case, spaces or dots, so "Lemon Squeezy", "lemonsqueezy" and "itch.io" / "itchio" match. */
+    private static function simplify(string $name): string
+    {
+        return (string) preg_replace('/[\s.\-_]+/', '', strtolower(trim($name)));
+    }
+
     /**
      * A product page's store details:
      * - `price`: chosen by the price mode, from the page's `price_mode` or else the plugin's:
      *   `highest` or `lowest` of its store prices, `manual` (the page's own `price`),
-     *   or `source` (the price from the store in `price_source`, `jinxxy` or `itch`).
-     *   A page with no store ID always uses its own `price`.
-     * - `sales`: Jinxxy and itch.io sales added together.
+     *   or `source` (the price from the store in `price_source`: `jinxxy`, `itch`, `gumroad`,
+     *   `lemonsqueezy` or `sellfy`). Highest and lowest compare prices in different currencies at the
+     *   cached exchange rates. A page with no store ID always uses its own `price`.
+     * - `sales`: the stores' sales added together (Sellfy gives none).
      * - `released`: the earliest store release date, as a Unix timestamp.
      * Values the stores have not reported (yet) are null.
      *
@@ -326,18 +372,20 @@ final class StoreSync
         $entries = [];
 
         $ids = $this->storeIds($header);
-        $jinxxyId = $ids['jinxxy'];
-        if ($jinxxyId !== '' && isset($data['jinxxy']['products'][$jinxxyId])) {
-            $entries['jinxxy'] = $data['jinxxy']['products'][$jinxxyId] + ['sales' => $data['jinxxy']['sales'][$jinxxyId] ?? 0];
-        }
-        $itchId = $ids['itch'];
-        if ($itchId !== '' && isset($data['itch']['products'][$itchId])) {
-            $entries['itch'] = $data['itch']['products'][$itchId];
+        foreach ($ids as $store => $id) {
+            // Products are kept by ID; Gumroad and Lemon Squeezy also by permalink or slug, Sellfy by slug.
+            $key = $data[$store]['aliases'][$id] ?? $id;
+            if (isset($data[$store]['products'][$key])) {
+                $entries[$store] = $data[$store]['products'][$key];
+                if (isset($data[$store]['sales'])) {
+                    $entries[$store]['sales'] = $data[$store]['sales'][$key] ?? 0;
+                }
+            }
         }
 
         $mode = (string) (($header['price_mode'] ?? '') ?: $config->get('plugins.storesync.price_mode', 'highest'));
         $source = (string) (($header['price_source'] ?? '') ?: $config->get('plugins.storesync.price_source', 'jinxxy'));
-        if ($jinxxyId === '' && $itchId === '') {
+        if ($ids === []) {
             $mode = 'manual';
         }
 
@@ -345,10 +393,12 @@ final class StoreSync
         $currency = null;
         $sales = null;
         $released = null;
+        // Highest and lowest compare in euros when both currencies have rates.
+        $inEuros = fn (float $amount, ?string $from): float => $this->convert($amount, strtoupper($from ?? 'USD'), 'EUR', false) ?? $amount;
         foreach ($entries as $name => $entry) {
             if (isset($entry['price']) && match ($mode) {
-                'highest' => $price === null || $entry['price'] > $price,
-                'lowest' => $price === null || $entry['price'] < $price,
+                'highest' => $price === null || $inEuros((float) $entry['price'], $entry['currency'] ?? null) > $inEuros($price, $currency),
+                'lowest' => $price === null || $inEuros((float) $entry['price'], $entry['currency'] ?? null) < $inEuros($price, $currency),
                 'source' => $name === $source,
                 default => false,
             }) {
@@ -496,6 +546,219 @@ final class StoreSync
         $data['itch'] = ['products' => $products];
 
         return sprintf('itch: %d games', count($products));
+    }
+
+    /**
+     * Price, sales count and currency of every product on the Gumroad account. Gumroad gives no release date.
+     * Products are kept by ID, with their custom permalink and the permalink in their short URL as aliases.
+     *
+     * @param array<string, mixed> $data
+     */
+    private function syncGumroad(string $token, array &$data): string
+    {
+        $response = Client::getClient()->request('GET', self::GUMROAD_API . '/products', [
+            'query' => ['access_token' => $token],
+            'headers' => ['Accept' => 'application/json'],
+        ]);
+        $status = $response->getStatusCode();
+        $body = json_decode($response->getContent(false), true);
+        if ($status !== 200 || !\is_array($body) || empty($body['success'])) {
+            throw new RuntimeException("/products returned HTTP {$status}" . (isset($body['message']) ? ": {$body['message']}" : ''));
+        }
+
+        $products = [];
+        $aliases = [];
+        foreach ($body['products'] ?? [] as $product) {
+            if (!empty($product['deleted'])) {
+                continue;
+            }
+            $id = (string) $product['id'];
+            $currency = strtoupper((string) ($product['currency'] ?? 'usd'));
+            $products[$id] = [
+                'price' => isset($product['price']) ? self::fromCents((int) $product['price'], $currency) : null,
+                'currency' => $currency,
+                'sales' => isset($product['sales_count']) ? (int) $product['sales_count'] : null,
+                'released' => null,
+            ];
+            foreach ([(string) ($product['custom_permalink'] ?? ''), (string) preg_replace('#^.*/l/#', '', (string) ($product['short_url'] ?? ''))] as $alias) {
+                if ($alias !== '' && $alias !== (string) ($product['short_url'] ?? '')) {
+                    $aliases[$alias] = $id;
+                }
+            }
+        }
+        $data['gumroad'] = ['products' => $products, 'aliases' => $aliases];
+
+        return sprintf('gumroad: %d products', count($products));
+    }
+
+    /**
+     * Price, release date and currency of every Lemon Squeezy product, and sales counted from paid orders
+     * (each order's first item). Orders already counted are remembered, so later runs read only new ones.
+     *
+     * @param array<string, mixed> $data
+     */
+    private function syncLemonSqueezy(string $key, array &$data): string
+    {
+        $client = Client::getClient();
+        $currencies = [];
+        foreach ($this->lemonSqueezyPages($client, $key, '/stores') as $store) {
+            $currencies[(string) $store['id']] = strtoupper((string) ($store['attributes']['currency'] ?? 'USD'));
+        }
+
+        $products = [];
+        $aliases = [];
+        foreach ($this->lemonSqueezyPages($client, $key, '/products') as $product) {
+            $a = $product['attributes'] ?? [];
+            if (!empty($a['test_mode'])) {
+                continue;
+            }
+            $id = (string) $product['id'];
+            $currency = $currencies[(string) ($a['store_id'] ?? '')] ?? 'USD';
+            $products[$id] = [
+                'price' => isset($a['price']) ? self::fromCents((int) $a['price'], $currency) : null,
+                'currency' => $currency,
+                'released' => $a['created_at'] ?? null,
+            ];
+            if (($a['slug'] ?? '') !== '') {
+                $aliases[(string) $a['slug']] = $id;
+            }
+        }
+
+        $counted = $data['lemonsqueezy']['orders'] ?? [];
+        $sales = $data['lemonsqueezy']['sales'] ?? [];
+        $new = 0;
+        // Newest first: once an order counted by an earlier run turns up, the rest were counted too.
+        foreach ($this->lemonSqueezyPages($client, $key, '/orders', stopAt: $counted) as $order) {
+            $a = $order['attributes'] ?? [];
+            if (($a['status'] ?? '') === 'pending') {
+                continue; // not settled yet: looked at again next time
+            }
+            $counted[(string) $order['id']] = true;
+            if (!empty($a['test_mode']) || !\in_array($a['status'] ?? '', ['paid', 'partial_refund'], true)) {
+                continue;
+            }
+            $target = (string) ($a['first_order_item']['product_id'] ?? '');
+            if ($target !== '') {
+                $sales[$target] = ($sales[$target] ?? 0) + 1;
+                $new++;
+            }
+        }
+
+        $data['lemonsqueezy'] = ['products' => $products, 'aliases' => $aliases, 'sales' => $sales, 'orders' => $counted];
+
+        return sprintf('lemonsqueezy: %d products, %d new paid orders counted', count($products), $new);
+    }
+
+    /**
+     * Every resource of a Lemon Squeezy list, 100 a page. With $stopAt, stops at the first ID in it.
+     *
+     * @param array<string, mixed> $stopAt
+     * @return \Generator<array<string, mixed>>
+     */
+    private function lemonSqueezyPages(HttpClientInterface $client, string $key, string $path, array $stopAt = []): \Generator
+    {
+        for ($page = 1, $last = 1; $page <= $last; $page++) {
+            $response = $client->request('GET', self::LEMONSQUEEZY_API . $path, [
+                'headers' => [
+                    'Authorization' => 'Bearer ' . $key,
+                    'Accept' => 'application/vnd.api+json',
+                    'Content-Type' => 'application/vnd.api+json',
+                ],
+                'query' => ['page[number]' => $page, 'page[size]' => 100],
+            ]);
+            $status = $response->getStatusCode();
+            $body = json_decode($response->getContent(false), true);
+            if ($status !== 200 || !\is_array($body)) {
+                $error = $body['errors'][0]['detail'] ?? $body['errors'][0]['title'] ?? null;
+                throw new RuntimeException("{$path} returned HTTP {$status}" . ($error ? ": {$error}" : ''));
+            }
+            $last = (int) ($body['meta']['page']['lastPage'] ?? 1);
+            foreach ($body['data'] ?? [] as $item) {
+                if (isset($stopAt[(string) ($item['id'] ?? '')])) {
+                    return;
+                }
+                yield $item;
+            }
+        }
+    }
+
+    /**
+     * Price and currency of every product in the Sellfy store, read from its public pages: the store page
+     * links each product, and each product page gives its price in its schema.org Product offer.
+     * Products are kept by their address (`/p/<slug>`) and their Sellfy product ID.
+     *
+     * @param array<string, mixed> $data
+     */
+    private function syncSellfy(string $storeUrl, array &$data): string
+    {
+        if (!preg_match('#^https?://#i', $storeUrl)) {
+            $storeUrl = 'https://' . $storeUrl;
+        }
+        $client = Client::getClient();
+        $html = $client->request('GET', $storeUrl, ['headers' => ['Accept' => 'text/html']])->getContent();
+        $host = (string) parse_url($storeUrl, PHP_URL_HOST);
+
+        $pages = [];
+        $ids = [];
+        if (preg_match_all('#data-product-id="([^"]+)".{0,800}?href="(https?://[^"]+/p/([^/"?]+)/?)"#s', $html, $found, PREG_SET_ORDER)) {
+            foreach ($found as [, $id, $url, $slug]) {
+                $pages[$slug] = $url;
+                $ids[$slug] = $id;
+            }
+        }
+        if (preg_match_all('#href="((?:https?://' . preg_quote($host, '#') . ')?/p/([^/"?]+)/?)"#', $html, $found, PREG_SET_ORDER)) {
+            foreach ($found as [, $url, $slug]) {
+                $pages[$slug] ??= str_starts_with($url, '/') ? rtrim($storeUrl, '/') . $url : $url;
+            }
+        }
+
+        $products = [];
+        $aliases = [];
+        foreach ($pages as $slug => $url) {
+            $page = $client->request('GET', $url, ['headers' => ['Accept' => 'text/html']])->getContent();
+            $offer = self::schemaOffer($page);
+            if ($offer === null) {
+                continue;
+            }
+            $products[$slug] = ['price' => $offer['price'], 'currency' => $offer['currency'], 'released' => null];
+            if (isset($ids[$slug])) {
+                $aliases[$ids[$slug]] = $slug;
+            }
+        }
+        $data['sellfy'] = ['products' => $products, 'aliases' => $aliases];
+
+        return sprintf('sellfy: %d products', count($products));
+    }
+
+    /**
+     * The price and currency of a page's schema.org Product offer, or null when it has none.
+     *
+     * @return array{price: float, currency: string}|null
+     */
+    private static function schemaOffer(string $html): ?array
+    {
+        preg_match_all('#<script[^>]*application/ld\+json[^>]*>(.*?)</script>#s', $html, $scripts);
+        foreach ($scripts[1] as $json) {
+            $items = json_decode(html_entity_decode($json), true);
+            foreach (isset($items['@type']) ? [$items] : (array) $items as $item) {
+                if (!\is_array($item) || ($item['@type'] ?? '') !== 'Product') {
+                    continue;
+                }
+                $offer = $item['offers'] ?? null;
+                $offer = isset($offer[0]) ? $offer[0] : $offer;
+                if (\is_array($offer) && isset($offer['price']) && is_numeric($offer['price'])) {
+                    return ['price' => (float) $offer['price'], 'currency' => strtoupper((string) ($offer['priceCurrency'] ?? 'USD'))];
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /** A price a store gives in the currency's smallest unit (cents), in whole units. */
+    private static function fromCents(int $amount, string $currency): float
+    {
+        return \in_array(strtoupper($currency), self::NO_CENTS, true) ? (float) $amount : $amount / 100;
     }
 
     /**

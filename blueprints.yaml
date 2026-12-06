@@ -1,14 +1,14 @@
 name: Store Sync
 slug: storesync
 type: plugin
-version: 0.2.0
-description: Keeps product prices, sales counts and release dates from Jinxxy and itch.io for the theme to show and sort by.
+version: 0.3.0
+description: Keeps product prices, sales counts and release dates from Jinxxy, itch.io, Gumroad, Lemon Squeezy and Sellfy for the theme to show and sort by.
 icon: shopping-cart
 author:
   name: Rionquosue
   url: https://github.com/Rionquosue
 homepage: https://github.com/Rionquosue/grav-plugin-storesync
-keywords: grav, plugin, jinxxy, itch.io, store, sales
+keywords: grav, plugin, jinxxy, itch.io, gumroad, lemon squeezy, sellfy, store, sales
 bugs: https://github.com/Rionquosue/grav-plugin-storesync/issues
 docs: https://github.com/Rionquosue/grav-plugin-storesync/blob/main/README.md
 license: MIT
@@ -40,6 +40,22 @@ form:
       label: 'itch.io API Key'
       help: 'Create it on the API keys page of your itch.io account. Leave empty to skip itch.io.'
 
+    gumroad_access_token:
+      type: password
+      label: 'Gumroad Access Token'
+      help: 'Create an application under Settings, Advanced on Gumroad and generate an access token (it needs the view_sales scope for sales counts). Leave empty to skip Gumroad.'
+
+    lemonsqueezy_api_key:
+      type: password
+      label: 'Lemon Squeezy API Key'
+      help: 'Create it under Settings, API in Lemon Squeezy. Leave empty to skip Lemon Squeezy.'
+
+    sellfy_store_url:
+      type: text
+      label: 'Sellfy Store Address'
+      placeholder: 'https://yourstore.sellfy.store'
+      help: 'Sellfy has no API keys, so prices are read from your store''s public pages: give the address of your store''s front page. Sellfy gives no sales counts or release dates there. Leave empty to skip Sellfy.'
+
     schedule:
       type: text
       label: 'Sync Schedule'
@@ -68,7 +84,7 @@ form:
       type: select
       label: 'Price'
       default: highest
-      help: 'Which price a product shows when it has a Jinxxy or itch.io ID. A product page can choose its own. A product with neither ID always shows its own price.'
+      help: 'Which price a product shows when it links to a synced store. Highest and lowest compare prices in different currencies at the exchange rates. A product page can choose its own. A product linking to no synced store always shows its own price.'
       options:
         highest: 'Highest store price'
         lowest: 'Lowest store price'
@@ -83,3 +99,6 @@ form:
       options:
         jinxxy: Jinxxy
         itch: itch.io
+        gumroad: Gumroad
+        lemonsqueezy: 'Lemon Squeezy'
+        sellfy: Sellfy
