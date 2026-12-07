@@ -19,7 +19,7 @@ final class StoreSyncController extends AbstractApiController
     {
         $this->requirePermission($request, 'api.config.read');
 
-        return ApiResponse::create((new StoreSync($this->grav))->status());
+        return ApiResponse::create($this->widgetStatus());
     }
 
     /**
@@ -41,6 +41,16 @@ final class StoreSyncController extends AbstractApiController
             }
         }
 
-        return ApiResponse::create(['message' => implode('; ', $lines)] + (new StoreSync($this->grav))->status());
+        return ApiResponse::create(['message' => implode('; ', $lines)] + $this->widgetStatus());
+    }
+
+    private function widgetStatus(): array
+    {
+        $analytics = new ReferralAnalytics($this->grav);
+        return (new StoreSync($this->grav))->status() + [
+            'signalcraft_api' => $analytics->enabled(),
+            'analytics_available' => $analytics->available(),
+            'analytics_key_configured' => $analytics->enabled() && $analytics->available() && $analytics->hasKey(),
+        ];
     }
 }

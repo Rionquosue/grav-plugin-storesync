@@ -204,6 +204,16 @@ final class StoreSync
             }
         }
 
+        $analytics = new ReferralAnalytics($this->grav);
+        $gumroadToken = trim((string) $config->get('plugins.storesync.gumroad_access_token', ''));
+        if ($analytics->enabled() && $analytics->available() && $gumroadToken !== '') {
+            try {
+                $lines[] = $this->syncGumroadReferrals($gumroadToken, $analytics);
+            } catch (\Throwable $e) {
+                $lines[] = 'gumroad referrals: sync failed, ' . $e->getMessage();
+            }
+        }
+
         try {
             $lines[] = $this->syncRates($data);
         } catch (\Throwable $e) {
@@ -589,6 +599,57 @@ final class StoreSync
         $data['gumroad'] = ['products' => $products, 'aliases' => $aliases];
 
         return sprintf('gumroad: %d products', count($products));
+    }
+
+    /** Refresh recent paid purchases and refund state with the existing hourly store sync. */
+    private function syncGumroadReferrals(string $token, ReferralAnalytics $analytics): string
+    {
+        $client = Client::getClient();
+        $query = ['after' => gmdate('Y-m-d', strtotime('-14 days'))];
+        $seen = [];
+        for ($page = 0; $page < 100; $page++) {
+            $response = $client->request('GET', self::GUMROAD_API . '/sales', [
+                'auth_bearer' => $token,
+                'query' => $query,
+                'headers' => ['Accept' => 'application/json'],
+            ]);
+            $body = json_decode($response->getContent(false), true);
+            if ($response->getStatusCode() !== 200 || empty($body['success']) || !is_array($body['sales'] ?? null)) {
+                throw new RuntimeException('/sales returned HTTP ' . $response->getStatusCode());
+            }
+            $sales = [];
+            foreach ($body['sales'] as $sale) {
+                $click = $sale['url_params']['storesync_click'] ?? null;
+                if (!is_string($click) || !preg_match('/^[0-9a-f]{32}$/D', $click) || empty($sale['id'])) {
+                    continue;
+                }
+                $currency = strtoupper((string) ($sale['currency'] ?? ''));
+                $sales[] = [
+                    'id' => (string) $sale['id'],
+                    'click_id' => $click,
+                    'amount' => max(0, (int) ($sale['price'] ?? 0)),
+                    'currency' => preg_match('/^[A-Z]{3}$/D', $currency) ? $currency : 'UNKNOWN',
+                    'active' => (int) (!empty($sale['paid']) && empty($sale['refunded']) && empty($sale['chargedback'])),
+                ];
+            }
+            $analytics->gumroadSales($sales);
+
+            $next = $body['next_page_key'] ?? null;
+            if ($next === null && is_string($body['next_page_url'] ?? null)) {
+                parse_str((string) parse_url($body['next_page_url'], PHP_URL_QUERY), $nextQuery);
+                $next = $nextQuery['page_key'] ?? null;
+            }
+            if (!is_string($next) || $next === '') {
+                $analytics->finishGumroadSync();
+                return 'gumroad referrals: recent sales checked';
+            }
+            if (isset($seen[$next])) {
+                throw new RuntimeException('/sales returned a repeated page cursor');
+            }
+            $seen[$next] = true;
+            $query['page_key'] = $next;
+        }
+        throw new RuntimeException('/sales reached the page limit');
     }
 
     /**

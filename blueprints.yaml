@@ -30,6 +30,23 @@ form:
       validate:
         type: bool
 
+    referral_code:
+      type: text
+      label: 'Outbound Referral Code'
+      help: 'Public storesync_ref parameter added to external web links. Empty uses the site hostname.'
+
+    signalcraft_api:
+      type: toggle
+      label: 'SignalCraft API'
+      highlight: 1
+      default: 0
+      options:
+        1: PLUGIN_ADMIN.ENABLED
+        0: PLUGIN_ADMIN.DISABLED
+      validate:
+        type: bool
+      help: 'Collect referral activity and expose conversion totals. Generate or rotate the read-only key in the Store Sync dashboard widget. Requires Grav API and PHP PDO SQLite.'
+
     jinxxy_api_key:
       type: password
       label: 'Jinxxy API Key'

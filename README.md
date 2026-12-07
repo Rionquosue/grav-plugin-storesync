@@ -98,3 +98,30 @@ The data is cached in `user/data/storesync/stores.json`. A failed refresh is log
 ## Licence
 
 MIT, see `LICENSE`.
+
+## Referral analytics and SignalCraft
+
+On public pages, Store Sync appends a `storesync_ref` query parameter to external HTTP and HTTPS links. Set **Outbound Referral Code** in the plugin settings or leave it blank to use the site's hostname. Existing referral parameters, other query parameters and fragments are preserved. Local links and non-web links, including `mailto:`, keep their original addresses.
+
+Enable **SignalCraft API** in the plugin settings to collect analytics. This requires the Grav API plugin and PHP PDO SQLite. In Admin2, open the **Store Sync** dashboard widget to generate a read-only API key. Copy it when it appears. Rotating the key revokes the previous one, and disabling the toggle turns off both collection and API access.
+
+The widget shows the last 30 days of UTC data. Use **Bars** to compare referrals or destination links by clicks, sales, conversion rate or gross sales in one currency. **Candlesticks** show the first, highest, lowest and last daily conversion rate in each week with tracked clicks. Use **Dark theme** to switch the analytics panel independently of Admin2.
+
+- A referral is the inbound `utm_source`, inbound `storesync_ref`, or referring hostname, in that order. It persists in the browser tab as visitors navigate the site.
+- Page views and outbound click counts are first-party observations. Destination labels contain the host and path. The plugin stores no visitor IP, buyer details, or URL query strings as analytics data.
+- Gumroad links receive an opaque click ID when activated. The hourly Store Sync job matches it against the Gumroad Sales API's `url_params` over a rolling 14-day purchase window. This window also picks up refunds or chargebacks on recent sales. Results count one converted click even if it led to multiple paid sales. Gross amounts follow the storefront's reported minor units and are grouped by currency. A refunded or charged-back sale is excluded. A partially refunded sale remains a conversion, with its original gross.
+- Conversion rates divide clicks with a matched paid sale by trackable Gumroad clicks in the same click-date cohort. Recent clicks can convert later. Direct purchases and sales without a recorded click aren't attributed. Jinxxy supports native referral links, but its Creator API order schema does not document an arbitrary click ID or that referral attribution. itch.io's documented API has no corresponding referral field. Both still appear in outbound click counts.
+
+### Read-only API
+
+Send `GET /api/v1/storesync/analytics?days=30` with `Authorization: Bearer <key>`. Use the site's configured Grav API mount and version if they differ. `days` accepts 1–90. The `data` object includes:
+
+| Field | Contents |
+|---|---|
+| `from`, `through` | Inclusive UTC dates |
+| `storefront_conversion`, `gumroad_configured`, `gumroad_synced_at` | Supported conversion provider and Gumroad import status |
+| `views` | `day`, `referral`, `page_views` |
+| `links` | `day`, `referral`, `destination`, `clicks`, `trackable_clicks`, `converted_clicks` |
+| `sales` | `day`, `referral`, `destination`, `currency`, `sales`, `gross_minor` |
+
+Use authenticated HTTPS for exports from a deployed site. The analytics database lives under Grav's `user-data://storesync-analytics`. Back it up with site data.

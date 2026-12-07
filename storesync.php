@@ -8,6 +8,8 @@ use Composer\Autoload\ClassLoader;
 use Grav\Common\Grav;
 use Grav\Common\Plugin;
 use Grav\Plugin\Storesync\GeoIp;
+use Grav\Plugin\Storesync\ReferralAnalytics;
+use Grav\Plugin\Storesync\ReferralAnalyticsController;
 use Grav\Plugin\Storesync\StoreSync;
 use Grav\Plugin\Storesync\StoreSyncController;
 use RocketTheme\Toolbox\Event\Event;
@@ -20,6 +22,7 @@ class StoresyncPlugin extends Plugin
             'onSchedulerInitialized' => ['onSchedulerInitialized', 0],
             'onTwigSiteVariables' => ['onTwigSiteVariables', 0],
             'onApiRegisterRoutes' => ['onApiRegisterRoutes', 0],
+            'onApiCollectPublicRoutes' => ['onApiCollectPublicRoutes', 0],
             'onApiDashboardWidgets' => ['onApiDashboardWidgets', 0],
         ];
     }
@@ -67,6 +70,18 @@ class StoresyncPlugin extends Plugin
             return;
         }
         $this->grav['twig']->twig_vars['storesync'] = new StoreSync(Grav::instance());
+        $analytics = new ReferralAnalytics($this->grav);
+        $eventUrl = null;
+        if ($analytics->enabled() && $analytics->available() && $this->config->get('plugins.api.enabled')) {
+            $route = trim((string) $this->config->get('plugins.api.route', '/api'), '/');
+            $version = trim((string) $this->config->get('plugins.api.version_prefix', 'v1'), '/');
+            $eventUrl = rtrim($this->grav['uri']->rootUrl(), '/') . "/{$route}/{$version}/storesync/events";
+        }
+        $code = trim((string) $this->config->get('plugins.storesync.referral_code', ''));
+        $config = json_encode(['code' => $code, 'collect' => $eventUrl],
+            JSON_THROW_ON_ERROR | JSON_HEX_TAG | JSON_HEX_AMP | JSON_INVALID_UTF8_SUBSTITUTE);
+        $this->grav['assets']->addInlineJs("window.StoreSyncReferrals = {$config};");
+        $this->grav['assets']->addJs('plugin://storesync/js/referrals.js', ['loading' => 'defer']);
     }
 
     public function onApiRegisterRoutes(Event $event): void
@@ -74,6 +89,18 @@ class StoresyncPlugin extends Plugin
         $routes = $event['routes'];
         $routes->get('/storesync/status', [StoreSyncController::class, 'status']);
         $routes->post('/storesync/sync', [StoreSyncController::class, 'sync']);
+        $routes->post('/storesync/events', [ReferralAnalyticsController::class, 'collect']);
+        $routes->get('/storesync/analytics', [ReferralAnalyticsController::class, 'export']);
+        $routes->get('/storesync/analytics/dashboard', [ReferralAnalyticsController::class, 'dashboard']);
+        $routes->post('/storesync/analytics/key', [ReferralAnalyticsController::class, 'rotate']);
+    }
+
+    public function onApiCollectPublicRoutes(Event $event): void
+    {
+        $exact = $event['exact'];
+        $exact[] = 'POST ' . $event['api_base'] . '/storesync/events';
+        $exact[] = 'GET ' . $event['api_base'] . '/storesync/analytics';
+        $event['exact'] = $exact;
     }
 
     /**

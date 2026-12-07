@@ -1,4 +1,6 @@
 enabled: true
+referral_code: '' # public outbound code; empty uses the site hostname
+signalcraft_api: false # collect referral activity and allow key-authenticated exports
 jinxxy_api_key: '' # Jinxxy Creator API key with the products_read and orders_read scopes
 itch_api_key: '' # itch.io API key
 gumroad_access_token: '' # Gumroad access token (view_sales scope for sales counts)
