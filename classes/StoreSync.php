@@ -29,8 +29,8 @@ use Symfony\Contracts\HttpClient\HttpClientInterface;
  */
 final class StoreSync
 {
-    private const string JINXXY_API = 'http://127.0.0.1:8098/v1';
-    private const string ITCH_GAMES = 'http://127.0.0.1:8098/profile/games';
+    private const string JINXXY_API = 'https://api.creators.jinxxy.com/v1';
+    private const string ITCH_GAMES = 'https://api.itch.io/profile/games';
     private const string GUMROAD_API = 'https://api.gumroad.com/v2';
     private const string LEMONSQUEEZY_API = 'https://api.lemonsqueezy.com/v1';
 
