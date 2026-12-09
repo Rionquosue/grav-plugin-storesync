@@ -54,6 +54,36 @@ final class ReferralAnalytics
         return is_string($hash) && hash_equals($hash, hash('sha256', $key));
     }
 
+    /** Events one address may send per window, and the window's length in seconds. */
+    private const int RATE_LIMIT = 60;
+    private const int RATE_WINDOW = 600;
+
+    /**
+     * Counts an event against the sender's address and says whether it is within the limit. The address
+     * is stored only as a keyed hash (the key is random and kept in this database), and only for the
+     * current window; older windows are deleted.
+     */
+    public function allow(string $ip): bool
+    {
+        $db = $this->database();
+        $window = intdiv(time(), self::RATE_WINDOW);
+        $salt = $db->query("SELECT value FROM settings WHERE name = 'rate_salt'")->fetchColumn();
+        if (!is_string($salt)) {
+            $salt = bin2hex(random_bytes(32));
+            $db->prepare("INSERT OR IGNORE INTO settings VALUES ('rate_salt', ?)")->execute([$salt]);
+            $salt = (string) $db->query("SELECT value FROM settings WHERE name = 'rate_salt'")->fetchColumn();
+        }
+        $sender = hash_hmac('sha256', $ip, $salt);
+
+        $db->prepare('DELETE FROM rate_limits WHERE window < ?')->execute([$window]);
+        $db->prepare('INSERT INTO rate_limits VALUES (?, ?, 1)
+            ON CONFLICT(sender) DO UPDATE SET hits = hits + 1')->execute([$sender, $window]);
+        $hits = $db->prepare('SELECT hits FROM rate_limits WHERE sender = ?');
+        $hits->execute([$sender]);
+
+        return (int) $hits->fetchColumn() <= self::RATE_LIMIT;
+    }
+
     /** Collect only the source label and the external host/path, without query strings or visitor IDs. */
     public function record(array $event): bool
     {
@@ -164,6 +194,8 @@ final class ReferralAnalytics
                 CREATE INDEX IF NOT EXISTS sales_click ON sales(click_id, active);
                 PRAGMA user_version = 1');
         }
+        // Per-address event counts for the current rate-limit window (see allow()).
+        $db->exec('CREATE TABLE IF NOT EXISTS rate_limits (sender TEXT PRIMARY KEY, window INTEGER NOT NULL, hits INTEGER NOT NULL)');
         return $this->database = $db;
     }
 }

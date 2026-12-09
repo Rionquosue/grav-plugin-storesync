@@ -21,6 +21,9 @@ final class ReferralAnalyticsController extends AbstractApiController
             || $request->getHeaderLine('Sec-Fetch-Site') !== 'same-origin') {
             return $this->response(['message' => 'Same-origin event required.'], 403);
         }
+        if (!$analytics->allow(\Grav\Common\Uri::ip())) {
+            return $this->response(['message' => 'Too many events.'], 429);
+        }
         $event = $request->getAttribute('json_body');
         if (!is_array($event) || !$analytics->record($event)) {
             return $this->response(['message' => 'Invalid analytics event.'], 400);
