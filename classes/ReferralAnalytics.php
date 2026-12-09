@@ -84,24 +84,44 @@ final class ReferralAnalytics
         return (int) $hits->fetchColumn() <= self::RATE_LIMIT;
     }
 
-    /** Collect only the source label and the external host/path, without query strings or visitor IDs. */
+    /**
+     * Records one event. Only the fields an event of its type needs are read, each must be a string
+     * of the exact shape the browser script sends, and every other field is thrown away; nothing from
+     * the request reaches the database except through bound parameters.
+     *   view:  type, referral
+     *   click: type, referral, id (32 hex digits), destination (host and path, no query or fragment)
+     */
     public function record(array $event): bool
     {
-        $referral = $event['referral'] ?? null;
-        if (!is_string($referral) || !preg_match('/^[a-z0-9._-]{1,100}$/D', $referral)) {
+        $fields = ['view' => ['type', 'referral'], 'click' => ['type', 'referral', 'id', 'destination']];
+        $type = $event['type'] ?? null;
+        if (!is_string($type) || !isset($fields[$type])) {
+            return false;
+        }
+        $event = array_intersect_key($event, array_flip($fields[$type]));
+        foreach ($fields[$type] as $field) {
+            if (!isset($event[$field]) || !is_string($event[$field])) {
+                return false;
+            }
+        }
+
+        $referral = $event['referral'];
+        if (!preg_match('/^[a-z0-9._-]{1,100}$/D', $referral)) {
             return false;
         }
         $day = gmdate('Y-m-d');
-        if (($event['type'] ?? null) === 'view') {
+        if ($type === 'view') {
             return $this->database()->prepare('INSERT INTO views VALUES (?, ?, 1)
                 ON CONFLICT(day, referral) DO UPDATE SET total = total + 1')->execute([$day, $referral]);
         }
 
-        $id = $event['id'] ?? null;
-        $destination = $event['destination'] ?? null;
-        if (($event['type'] ?? null) !== 'click' || !is_string($id) || !preg_match('/^[0-9a-f]{32}$/D', $id)
-            || !is_string($destination) || strlen($destination) > 500
-            || !preg_match('~^[a-z0-9.\-]+(?::[0-9]+)?/[^?#\x00-\x20]*$~iD', $destination)) {
+        $id = $event['id'];
+        $destination = $event['destination'];
+        // Host (letters, digits, dots, hyphens; optional port), then a path of URL characters only: what a
+        // browser's URL.pathname holds, percent-encoded, with no quotes or angle brackets.
+        if (!preg_match('/^[0-9a-f]{32}$/D', $id)
+            || strlen($destination) > 500
+            || !preg_match('~^[a-z0-9.\-]{1,253}(?::[0-9]{1,5})?/[A-Za-z0-9._\~!$&\'()*+,;=:@%/\-]*$~iD', $destination)) {
             return false;
         }
 

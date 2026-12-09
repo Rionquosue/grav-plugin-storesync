@@ -7,6 +7,7 @@ namespace Grav\Plugin;
 use Composer\Autoload\ClassLoader;
 use Grav\Common\Grav;
 use Grav\Common\Plugin;
+use Grav\Framework\Psr7\Response;
 use Grav\Plugin\Storesync\GeoIp;
 use Grav\Plugin\Storesync\ReferralAnalytics;
 use Grav\Plugin\Storesync\ReferralAnalyticsController;
@@ -19,12 +20,48 @@ class StoresyncPlugin extends Plugin
     public static function getSubscribedEvents(): array
     {
         return [
+            // Before the API reads and decodes the request body.
+            'onPluginsInitialized' => ['refuseLargeEvents', 100000],
             'onSchedulerInitialized' => ['onSchedulerInitialized', 0],
             'onTwigSiteVariables' => ['onTwigSiteVariables', 0],
             'onApiRegisterRoutes' => ['onApiRegisterRoutes', 0],
             'onApiCollectPublicRoutes' => ['onApiCollectPublicRoutes', 0],
             'onApiDashboardWidgets' => ['onApiDashboardWidgets', 0],
         ];
+    }
+
+    /** The largest analytics event body accepted, in bytes; a real event is under 700. */
+    private const int MAX_EVENT_BYTES = 1024;
+
+    /**
+     * The analytics events address is public, so its body is checked before the API reads or decodes it.
+     * The browser script always sends a Content-Length, so a request without one (chunked) is refused
+     * (411), and one longer than any real event is refused (413). The server reads no more of the body
+     * than Content-Length says.
+     */
+    public function refuseLargeEvents(): void
+    {
+        $request = $this->grav['request'];
+        if ($request->getMethod() !== 'POST') {
+            return;
+        }
+        $base = '/' . trim((string) $this->config->get('plugins.api.route', '/api'), '/')
+            . '/' . trim((string) $this->config->get('plugins.api.version_prefix', 'v1'), '/');
+        if ('/' . trim((string) $this->grav['uri']->route(), '/') !== $base . '/storesync/events') {
+            return;
+        }
+
+        $length = $request->getHeaderLine('Content-Length');
+        $status = null;
+        if ($length === '' || $request->getHeaderLine('Transfer-Encoding') !== '') {
+            $status = 411;
+        } elseif (!ctype_digit($length) || strlen($length) > 6 || (int) $length > self::MAX_EVENT_BYTES) {
+            $status = 413;
+        }
+        if ($status !== null) {
+            $this->grav->close(new Response($status, ['Content-Type' => 'application/json', 'Cache-Control' => 'no-store'],
+                json_encode(['message' => $status === 411 ? 'Content-Length required.' : 'Event too large.'])));
+        }
     }
 
     public function autoload(): ClassLoader
